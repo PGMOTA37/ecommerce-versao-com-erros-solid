@@ -7,7 +7,7 @@ import logger from '../lib/logger';
 import { PaymentMethodRegistry } from '../payments/PaymentMethodRegistry';
 import { IOrderRepository } from '../repositories/IOrderRepository';
 import { IProductRepository } from '../repositories/IProductRepository';
-import { NotificationService } from './NotificationService';
+import { IOrderQueue } from '../queues/IOrderQueue';
 
 export interface CreateOrderInput {
   customer: string;
@@ -16,14 +16,11 @@ export interface CreateOrderInput {
   paymentDetails?: Record<string, any>;
 }
 
-
 const MAX_ORDER_ID = 2147483647;
 
 export interface CreateOrderResult {
   orderId: number;
-  emailPreview?: string;
 }
-
 
 @injectable()
 export class OrderService {
@@ -31,7 +28,7 @@ export class OrderService {
     @inject(TYPES.ProductRepository) private productRepository: IProductRepository,
     @inject(TYPES.OrderRepository) private orderRepository: IOrderRepository,
     @inject(TYPES.PaymentMethodRegistry) private paymentMethods: PaymentMethodRegistry,
-    @inject(TYPES.NotificationService) private notificationService: NotificationService
+    @inject(TYPES.OrderQueue) private orderQueue: IOrderQueue
   ) {}
 
   async processOrder(input: CreateOrderInput): Promise<CreateOrderResult> {
@@ -54,9 +51,9 @@ export class OrderService {
       status: 'confirmed',
     });
 
-    const emailPreview = await this.notificationService.sendOrderConfirmation(order);
+    await this.orderQueue.publish(order);
 
-    return { orderId: order.id, emailPreview };
+    return { orderId: order.id };
   }
 
   async getOrderById(id: number): Promise<Order> {
@@ -96,7 +93,7 @@ export class OrderService {
         throw new AppError(`Produto ${item.productId} não encontrado`, 400);
       }
 
-
+      // Polimorfismo no lugar do if (product.type === ...): cada produto sabe seu frete.
       const product = ProductFactory.createProduct(data);
       total += product.price * item.quantity + product.calculateFreight();
 

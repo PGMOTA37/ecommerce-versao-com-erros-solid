@@ -1,6 +1,6 @@
-# E-commerce — Projeto 3
+# E-commerce — Projeto 4
 
-Este é o e-commerce do Projeto 2 já resolvido, com InversifyJS e os modos `dev` e `test`. Ele é o ponto de partida deste trabalho.
+Este é o e-commerce do Projeto 3 já resolvido: API e PostgreSQL em containers, com a rota `GET /orders/:id`. Ele é o ponto de partida deste trabalho. Agora o e-mail não é mais enviado pela API: ela publica o pedido numa fila do Redis, e um worker, em outro container, lê a fila e envia o e-mail.
 
 ## Como rodar
 
@@ -9,20 +9,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-A API sobe em `http://localhost:3000`. Na primeira subida o `npm start` cria as tabelas no PostgreSQL e cadastra os produtos, então não há migração nem seed para rodar à mão.
-
-Para parar, use `docker compose down`: os pedidos continuam no volume `dados-banco`. Para apagar também os dados, use `docker compose down -v`.
-
-O modo continua sendo escolhido pelo `APP_ENV` no `.env`:
-
-| | `APP_ENV=dev` (padrão) | `APP_ENV=test` |
-|---|---|---|
-| E-mail | Ethereal (precisa de internet), devolve `emailPreview` | impresso no log da api (`docker compose logs api`) |
-| Pedidos | gravados no PostgreSQL | guardados em memória, somem ao reiniciar |
-
-Os produtos vêm do PostgreSQL nos dois modos. Depois de mudar o `APP_ENV`, rode `docker compose up --build` de novo.
-
-Crie um pedido:
+A API sobe em `http://localhost:3000`, junto com o PostgreSQL, o Redis e o worker. Teste com:
 
 ```bash
 curl -X POST http://localhost:3000/orders \
@@ -34,13 +21,21 @@ curl -X POST http://localhost:3000/orders \
 }'
 ```
 
-Busque o pedido pelo `orderId` que veio na resposta:
+A resposta traz só o `orderId`. O e-mail aparece no log do worker:
 
 ```bash
-curl http://localhost:3000/orders/1
+docker compose logs -f worker
 ```
 
-Um `id` que não existe devolve `404`.
+No modo `dev` o log mostra o link do e-mail no Ethereal (precisa de internet). No modo `test` (`APP_ENV=test` no `.env`) o e-mail é impresso no log do worker.
+
+Para ver a fila funcionando:
+
+```bash
+docker compose stop worker      # pare o worker e crie alguns pedidos: eles esperam na fila
+docker compose start worker     # ao voltar, o worker envia os e-mails que estavam esperando
+docker compose up -d --scale worker=2   # dois workers: cada pedido é enviado uma vez só
+```
 
 ## Estrutura
 
@@ -51,22 +46,24 @@ src/
 ├── errors/        # AppError
 ├── repositories/  # IOrderRepository, IProductRepository, versões Prisma e InMemoryOrderRepository
 ├── providers/     # IMailProvider, EtherealMailProvider e ConsoleMailProvider
+├── queues/        # IOrderQueue, IOrderQueueConsumer e RedisOrderQueue
 ├── payments/      # IPaymentMethod, uma classe por forma de pagamento e o PaymentMethodRegistry
 ├── services/      # OrderService e NotificationService
 ├── controllers/   # OrderController: só HTTP
 ├── app.ts         # pede o OrderController ao container e registra as rotas
-└── server.ts      # carrega reflect-metadata e .env e sobe o servidor
+├── server.ts      # sobe a API
+└── worker.ts      # lê a fila e envia os e-mails
+docs/
+└── adr-001-fila-de-email.md
 ```
 
 ---
 
 ## O que foi feito
 
-- **PostgreSQL:** no `prisma/schema.prisma`, o `provider` virou `postgresql` e a `url` passou a ser `env("DATABASE_URL")`. Apaguei a pasta `prisma/migrations`, que era do SQLite. Os dois modelos continuam iguais. Para a troca de banco não foi preciso mexer em nenhum arquivo de `services/` nem de `controllers/`.
-- **Docker Compose:** o `compose.yaml` tem dois serviços. O `banco` usa o `postgres:16-alpine`, não publica porta e tem um `healthcheck` com `pg_isready`. A `api` é construída pelo `Dockerfile` e só sobe quando o banco está saudável (`depends_on` com `service_healthy`). Os dados ficam no volume `dados-banco`.
-- **`npm start`:** roda `prisma db push`, o seed e o servidor. O seed usa `upsert`, então pode rodar a cada subida sem duplicar produtos.
-- **`GET /orders/:id`:** passa pelas três camadas.
-  - `OrderController.getOrderById` só lê o `id` e devolve a resposta.
-  - `OrderService.getOrderById` tem a regra: pedido que não existe lança `AppError` 404, e um `id` que não é número lança 400.
-  - `IOrderRepository.findById` foi implementado no `PrismaOrderRepository` (que converte os itens de JSON de volta para lista) e no `InMemoryOrderRepository`. A rota funciona nos dois modos.
-- **Controller:** o tratamento de erro dos dois métodos foi para um método privado, `handleError`, para não repetir o `catch`.
+- **Fila:** criei a interface `IOrderQueue` (`publish`) e a `RedisOrderQueue`, que grava o pedido numa lista do Redis com `LPUSH`. Ela é registrada no `container.ts`, e o `OrderService` conhece só a interface.
+- **`OrderService`:** deixou de chamar o `NotificationService`. Agora ele grava o pedido, publica na fila e responde. Por isso a resposta do `POST /orders` não traz mais o `emailPreview`.
+- **Worker:** o `src/worker.ts` lê a fila com `BRPOP` e chama o `NotificationService` para cada pedido. Os dois vêm do container. Se o envio de um e-mail falhar, o erro vai para o log e o worker continua.
+- **Interface de leitura:** para o worker não precisar importar o Redis, a leitura ficou numa interface separada, a `IOrderQueueConsumer` (`receive`). A `RedisOrderQueue` implementa as duas. Só ela importa o Redis; nenhum arquivo de `services/` ou `controllers/` o importa.
+- **Compose:** acrescentei o serviço `redis`, sem porta publicada, e o `worker`, que usa o mesmo `Dockerfile` da API e roda `npm run worker`. A `api` espera o banco e o Redis ficarem saudáveis, e o `worker` espera o Redis.
+- **ADR:** `docs/adr-001-fila-de-email.md` explica por que usei uma lista do Redis (`LPUSH` / `BRPOP`) e não publish/subscribe, e quais são os limites dessa escolha.

@@ -3,7 +3,6 @@ import { container } from './container/container';
 import { TYPES } from './container/types';
 import type { OrderController } from './controllers/OrderController';
 
-
 export function createApp() {
   const app = express();
   app.use(express.json());

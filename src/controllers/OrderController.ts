@@ -5,7 +5,6 @@ import { AppError } from '../errors/AppError';
 import logger from '../lib/logger';
 import { OrderService } from '../services/OrderService';
 
-
 @injectable()
 export class OrderController {
   constructor(@inject(TYPES.OrderService) private orderService: OrderService) {}
@@ -18,7 +17,6 @@ export class OrderController {
       return res.json({
         message: 'Pedido processado com sucesso',
         orderId: result.orderId,
-        emailPreview: result.emailPreview,
       });
     } catch (error: any) {
       return this.handleError(error, res);
@@ -34,7 +32,6 @@ export class OrderController {
     }
   };
 
-  // Erro esperado (AppError) vira o status dele; qualquer outro vira 500.
   private handleError(error: any, res: Response) {
     if (error instanceof AppError) {
       logger.error(`Pedido rejeitado: ${error.message}`);
